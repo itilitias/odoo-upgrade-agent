@@ -20,6 +20,9 @@ Innstillinger i /etc/odoo-upgrade-receive.conf (valgfri):
     odoo_conf = /etc/odoo/odoo.conf     # leser db_host, db_port, db_user, db_password, data_dir
     data_dir =                          # overstyr Odoos data_dir (filestore ligger i <data_dir>/filestore/<db>)
     allow_overwrite = false             # må være true for at panelet kan erstatte en database
+    allowed_dbs =                       # kommaseparert liste (stjernemønster tillatt, f.eks. staging-*). Panelet kan bare
+                                        # lage/erstatte databaser som står her. Tom = bare NYE databaser (aldri erstatte)
+    neutralize = true                   # slår alltid av e-post, planlagte handlinger og betalinger i kopien
     db_pattern = ^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$
     after_restore =                     # kommando som kjøres etterpå, f.eks. sudo systemctl restart odoo
     odoo_bin =                          # odoo/odoo-bin for å lese Odoo-versjonen (finnes ellers i PATH)
@@ -30,9 +33,11 @@ Skriptet bruker psql/createdb/dropdb fra serveren og trenger ingen andre pakker.
 """
 
 import configparser
+import fnmatch
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -40,7 +45,7 @@ import sys
 import tempfile
 import zipfile
 
-VERSION = "1.1"
+VERSION = "1.2"
 CONF = os.environ.get("ODOO_UPGRADE_RECEIVE_CONF", "/etc/odoo-upgrade-receive.conf")
 
 NEUTRALIZE = [
@@ -85,6 +90,8 @@ def load_settings():
         "data_dir": data_dir,
         "odoo_conf": odoo_conf,
         "allow_overwrite": str(r.get("allow_overwrite", "false")).lower() in ("1", "true", "yes"),
+        "allowed_dbs": [p.strip() for p in str(r.get("allowed_dbs", "")).split(",") if p.strip()],
+        "neutralize": str(r.get("neutralize", "true")).lower() not in ("0", "false", "no"),
         "db_pattern": r.get("db_pattern", r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$"),
         "after_restore": r.get("after_restore", ""),
         "odoo_bin": r.get("odoo_bin", ""),
@@ -93,11 +100,45 @@ def load_settings():
     }
 
 
+FIXED_PSQL = {13: 22, 14: 19, 15: 14, 16: 10, 17: 6}
+
+
+def safe_restore(s, name, dump):
+    """Kjør dump.sql i restricted-modus (CVE-2025-8714): psql avviser da \\! og andre metakommandoer."""
+    out = subprocess.run(["psql", "--version"], env=s["env"], capture_output=True, text=True).stdout
+    m = re.search(r"(\d+)(?:\.(\d+))?", out)
+    major, minor = (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
+    if not (major >= 18 or (major in FIXED_PSQL and minor >= FIXED_PSQL[major])):
+        fail(f"psql er for gammel for trygg gjenoppretting ({out.strip()}). Trenger 13.22, 14.19, 15.14, 16.10, 17.6 eller nyere.")
+    key = secrets.token_hex(16)
+    with tempfile.TemporaryDirectory() as tmp:
+        head, tail = os.path.join(tmp, "head.sql"), os.path.join(tmp, "tail.sql")
+        with open(head, "w") as f:
+            f.write("\\restrict " + key + "\n")
+        with open(tail, "w") as f:
+            f.write("\n\\unrestrict " + key + "\n")
+        return subprocess.run(["psql", "-X", "-q", "-o", "/dev/null", "-d", name, "-f", head, "-f", dump, "-f", tail],
+                              env=s["env"], capture_output=True, text=True)
+
+
 def psql(s, sql, db="postgres", check=True):
     p = subprocess.run(["psql", "-X", "-q", "-At", "-d", db, "-c", sql], env=s["env"], capture_output=True, text=True)
     if check and p.returncode != 0:
         fail(f"psql: {p.stderr.strip()[:300]}")
     return p.stdout.strip()
+
+
+HARD_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
+
+
+def check_name(s, name):
+    """Databasenavnet må passe både et fast, strengt mønster og db_pattern (som admin kan stramme inn)."""
+    if not HARD_NAME.fullmatch(name or "") or not re.fullmatch(s["db_pattern"], name):
+        fail("ugyldig databasenavn")
+
+
+def name_allowed(s, name):
+    return any(fnmatch.fnmatchcase(name, p) for p in s["allowed_dbs"])
 
 
 def db_exists(s, name):
@@ -118,9 +159,23 @@ def odoo_version(s):
     return None
 
 
+MAX_FILES = 2_000_000
+
+
+def check_zip(zf, free_dir, max_files=MAX_FILES):
+    """Avvis zip-bomber: for mange filer, eller mer utpakket enn det er plass til."""
+    infos = zf.infolist()
+    if len(infos) > max_files:
+        fail("zip-filen har for mange filer")
+    total = sum(i.file_size for i in infos)
+    if total + 2 * 1024 ** 3 > shutil.disk_usage(free_dir).free:
+        fail(f"ikke plass til å pakke ut zip-filen ({total // 1048576} MB utpakket)")
+
+
 def cmd_hello(s, args):
     print(json.dumps({"receiver": VERSION, "odoo_conf": s["odoo_conf"], "data_dir": s["data_dir"],
-                      "allow_overwrite": s["allow_overwrite"], "odoo_version": odoo_version(s),
+                      "allow_overwrite": s["allow_overwrite"], "allowed_dbs": bool(s["allowed_dbs"]),
+                      "odoo_version": odoo_version(s),
                       "addons": bool(s["addons_dir"])}), flush=True)
 
 
@@ -144,6 +199,7 @@ def cmd_addons(s, args):
             for n in zf.namelist():
                 if n.startswith("/") or ".." in n.split("/"):
                     fail(f"ugyldig sti: {n}")
+            check_zip(zf, base, max_files=50_000)
             zf.extractall(new)
         mods = sorted(d for d in os.listdir(new) if os.path.isfile(os.path.join(new, d, "__manifest__.py")))
         if not mods:
@@ -164,26 +220,32 @@ def cmd_addons(s, args):
 
 def cmd_check(s, args):
     name = args[0] if args else ""
-    if not re.fullmatch(s["db_pattern"], name):
-        fail("ugyldig databasenavn")
+    check_name(s, name)
     os.makedirs(s["data_dir"], exist_ok=True)
     free = shutil.disk_usage(s["data_dir"]).free
-    print(json.dumps({"exists": db_exists(s, name), "free_gb": round(free / 1e9, 1),
-                      "allow_overwrite": s["allow_overwrite"]}), flush=True)
+    # Navn utenfor allowed_dbs får samme svar som et ledig navn: panelet kan ikke bruke check til å kartlegge databaser
+    exists = db_exists(s, name) if (name_allowed(s, name) or not s["allowed_dbs"]) else False
+    print(json.dumps({"exists": exists, "free_gb": round(free / 1e9, 1),
+                      "allow_overwrite": s["allow_overwrite"] and name_allowed(s, name)}), flush=True)
 
 
 def cmd_restore(s, args):
     if not args:
         fail("mangler databasenavn")
     name, flags = args[0], set(args[1:])
-    if not re.fullmatch(s["db_pattern"], name):
-        fail("ugyldig databasenavn")
-    overwrite, neutralize = "--overwrite" in flags, "--neutralize" in flags
+    check_name(s, name)
+    overwrite = "--overwrite" in flags
+    # --neutralize fra panelet er ikke lenger valgfritt: en kopi fra panelet er alltid en testkopi
+    neutralize = s["neutralize"]
+    if s["allowed_dbs"] and not name_allowed(s, name):
+        fail(f"«{name}» står ikke i allowed_dbs i /etc/odoo-upgrade-receive.conf")
     if db_exists(s, name):
         if not overwrite:
             fail(f"databasen «{name}» finnes allerede")
         if not s["allow_overwrite"]:
             fail("serveren tillater ikke å erstatte databaser (allow_overwrite = false i /etc/odoo-upgrade-receive.conf)")
+        if not name_allowed(s, name):
+            fail("å erstatte en database krever at navnet står i allowed_dbs i /etc/odoo-upgrade-receive.conf")
 
     os.makedirs(s["data_dir"], exist_ok=True)
     work = tempfile.mkdtemp(prefix=".upgrade-receive-", dir=s["data_dir"])
@@ -195,6 +257,7 @@ def cmd_restore(s, args):
         say(f"mottatt {os.path.getsize(path) / 1048576:.0f} MB")
         with zipfile.ZipFile(path) as zf:
             names = zf.namelist()
+            check_zip(zf, s["data_dir"])
             if "dump.sql" not in names:
                 fail("backupen mangler dump.sql")
             for n in names:
@@ -204,6 +267,9 @@ def cmd_restore(s, args):
             fs_members = [n for n in names if n.startswith("filestore/") and not n.endswith("/")]
             fs_tmp = os.path.join(work, "fs")
             for n in fs_members:
+                dest = os.path.realpath(os.path.join(fs_tmp, n))
+                if os.path.commonpath([os.path.realpath(fs_tmp), dest]) != os.path.realpath(fs_tmp):
+                    fail(f"ugyldig sti i backupen: {n}")
                 zf.extract(n, fs_tmp)
         os.remove(path)
 
@@ -218,8 +284,7 @@ def cmd_restore(s, args):
         if r.returncode != 0:
             fail(f"createdb: {r.stderr.strip()[:300]}")
         say("gjenoppretter database")
-        r = subprocess.run(["psql", "-X", "-q", "-o", "/dev/null", "-d", name, "-f", os.path.join(work, "dump.sql")],
-                           env=s["env"], capture_output=True, text=True)
+        r = safe_restore(s, name, os.path.join(work, "dump.sql"))
         tables = psql(s, "SELECT count(*) FROM information_schema.tables WHERE table_name = 'ir_module_module'", db=name)
         if tables != "1":
             fail(f"gjenopprettingen feilet: {r.stderr.strip()[-300:]}")
@@ -238,7 +303,10 @@ def cmd_restore(s, args):
         if neutralize:
             say("slår av e-post og planlagte handlinger (testkopi)")
             for stmt in NEUTRALIZE:
-                psql(s, stmt, db=name, check=False)
+                p = subprocess.run(["psql", "-X", "-q", "-At", "-d", name, "-c", stmt], env=s["env"],
+                                   capture_output=True, text=True)
+                if p.returncode != 0 and "does not exist" not in p.stderr:   # manglende tabell (modul ikke installert) er greit
+                    fail(f"kunne ikke nøytralisere kopien: {p.stderr.strip()[:200]}")
 
         if s["after_restore"]:
             say("kjører after_restore")

@@ -8,6 +8,15 @@ from odoo import api, fields, models
 PARAM = "upgrade_panel_agent."
 
 
+def tr(env, text, *args):
+    """Oversetter en tekst til brukerens språk (i18n/nb.po). Odoo 18 og nyere har env._, 17 har _ i odoo."""
+    fn = getattr(env, "_", None)
+    if fn is None:
+        from odoo import _ as fn
+    out = fn(text)
+    return out % args if args else out
+
+
 def get_param(env, key, default=""):
     # Rett fra databasen, ikke fra Odoos hurtigbuffer: stenger en administrator tilgangen
     # i én Odoo-prosess, skal alle prosesser se det med en gang.
@@ -33,8 +42,21 @@ def hash_token(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+RECEIVE_HOURS = 24
+
+
+def receive_until(env):
+    value = get_param(env, "receive_until")
+    try:
+        return datetime.strptime(value, "%Y-%m-%d %H:%M:%S") if value else None
+    except ValueError:
+        return None
+
+
 def receive_allowed(env):
-    return get_param(env, "receive") == "1"
+    """«Replace allowed» utløper etter RECEIVE_HOURS timer, så en glemt bryter ikke står på for alltid."""
+    until = receive_until(env)
+    return get_param(env, "receive") == "1" and bool(until) and until > datetime.utcnow()
 
 
 def open_until(env):
@@ -123,22 +145,24 @@ class UpgradeAgentWizard(models.TransientModel):
         for rec in self:
             until = open_until(self.env)
             has_key = bool(get_param(self.env, "token_hash"))
+            t = lambda text, *a: tr(self.env, text, *a)   # noqa: E731
             rows = [
-                ("Status", f"<b style='color:#1e7f52'>Open until {until:%Y-%m-%d %H:%M} UTC</b>" if until
-                 else "<b style='color:#b8322b'>Closed</b>"),
-                ("Key", "Set" if has_key else "Not created yet"),
-                ("Replace from panel", "<b style='color:#b8322b'>Allowed: the panel may replace this database</b>"
-                 if receive_allowed(self.env) else "Not allowed (read only)"),
-                ("Agent address", f"<code>{html.escape(base)}</code>"),
-                ("Database", f"<code>{html.escape(self.env.cr.dbname)}</code>"),
+                (t("Status"), f"<b style='color:#1e7f52'>{t('Open until %s UTC', f'{until:%Y-%m-%d %H:%M}')}</b>" if until
+                 else f"<b style='color:#b8322b'>{t('Closed')}</b>"),
+                (t("Key"), t("Set") if has_key else t("Not created yet")),
+                (t("Replace from panel"), f"<b style='color:#b8322b'>{t('Allowed: the panel may replace this database')}</b>"
+                 if receive_allowed(self.env) else t("Not allowed (read only)")),
+                (t("Agent address"), f"<code>{html.escape(base)}</code>"),
+                (t("Database"), f"<code>{html.escape(self.env.cr.dbname)}</code>"),
             ]
             rec.status_html = "<table class='table table-sm'>" + "".join(
                 f"<tr><th style='width:30%'>{k}</th><td>{v}</td></tr>" for k, v in rows) + "</table>"
             logs = self.env["upgrade.agent.log"].sudo().search([], limit=30)
-            rec.log_html = "<table class='table table-sm'><tr><th>Time (UTC)</th><th>IP</th><th>Action</th><th>Result</th></tr>" + "".join(
+            rec.log_html = (f"<table class='table table-sm'><tr><th>{t('Time (UTC)')}</th><th>IP</th><th>{t('Action')}</th>"
+                            f"<th>{t('Result')}</th></tr>" + "".join(
                 f"<tr><td>{l.create_date:%Y-%m-%d %H:%M:%S}</td><td>{html.escape(l.ip or '')}</td>"
-                f"<td>{html.escape(l.action or '')}</td><td>{'OK' if l.ok else 'Denied'} {html.escape(l.detail or '')}</td></tr>"
-                for l in logs) + "</table>" if logs else "<p>No calls yet.</p>"
+                f"<td>{html.escape(l.action or '')}</td><td>{t('OK') if l.ok else t('Denied')} {html.escape(l.detail or '')}</td></tr>"
+                for l in logs) + "</table>") if logs else f"<p>{t('No calls yet.')}</p>"
 
     def _reopen(self):
         return {
@@ -183,12 +207,14 @@ class UpgradeAgentWizard(models.TransientModel):
         if not self.receive_ack:
             from odoo.exceptions import UserError
 
-            raise UserError("Tick «This database is a staging/test copy» first. Never allow this in production.")
+            raise UserError(tr(self.env, "Tick «This database is a staging/test copy» first. Never allow this in production."))
         set_param(self.env, "receive", "1")
-        self.env["upgrade.agent.log"].add("-", "replace allowed", True, f"by {self.env.user.login}")
+        set_param(self.env, "receive_until", (datetime.utcnow() + timedelta(hours=RECEIVE_HOURS)).strftime("%Y-%m-%d %H:%M:%S"))
+        self.env["upgrade.agent.log"].add("-", "replace allowed", True, f"by {self.env.user.login} for {RECEIVE_HOURS} h")
         return self._reopen()
 
     def action_block_receive(self):
         set_param(self.env, "receive", "")
+        set_param(self.env, "receive_until", "")
         self.env["upgrade.agent.log"].add("-", "replace blocked", True, f"by {self.env.user.login}")
         return self._reopen()

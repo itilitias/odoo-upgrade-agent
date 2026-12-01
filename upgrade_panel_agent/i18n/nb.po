@@ -1,0 +1,223 @@
+# Norwegian Bokmål translation for upgrade_panel_agent.
+# Source language is English (the Odoo convention). Shown when the user's Odoo language is Norwegian.
+msgid ""
+msgstr ""
+"Project-Id-Version: upgrade_panel_agent\n"
+"Language: nb\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#. module: upgrade_panel_agent
+#: model_terms:ir.ui.view,arch_db:upgrade_panel_agent.upgrade_agent_wizard_form
+#: model:ir.actions.act_window,name:upgrade_panel_agent.upgrade_agent_action
+#: model:ir.ui.menu,name:upgrade_panel_agent.upgrade_agent_menu
+#: model:ir.model,name:upgrade_panel_agent.model_upgrade_agent_wizard
+msgid "Upgrade panel agent"
+msgstr "Oppgraderingsagent"
+
+#. module: upgrade_panel_agent
+#: model_terms:ir.ui.view,arch_db:upgrade_panel_agent.upgrade_agent_wizard_form
+msgid "Lets the upgrade panel fetch a backup of this database without enabling the database manager (list_db) or sharing the master password. In a staging/test database you can also let the panel replace it with an upgraded copy. Access is off until you open it."
+msgstr "Lar oppgraderingspanelet hente en backup av denne databasen uten å slå på database manager (list_db) eller dele master-passordet. I en staging- eller testdatabase kan du også la panelet erstatte den med en oppgradert kopi. Tilgangen er av til du åpner den."
+
+#. module: upgrade_panel_agent
+#: model_terms:ir.ui.view,arch_db:upgrade_panel_agent.upgrade_agent_wizard_form
+msgid "1. Key"
+msgstr "1. Nøkkel"
+
+#. module: upgrade_panel_agent
+#: model_terms:ir.ui.view,arch_db:upgrade_panel_agent.upgrade_agent_wizard_form
+msgid "The key is shown only once, right after you create it. Paste it into the upgrade panel. Creating a new key replaces the old one."
+msgstr "Nøkkelen vises bare én gang, rett etter at du har laget den. Lim den inn i oppgraderingspanelet. Lager du en ny nøkkel, erstatter den den gamle."
+
+#. module: upgrade_panel_agent
+#: model_terms:ir.ui.view,arch_db:upgrade_panel_agent.upgrade_agent_wizard_form
+msgid "Create new key"
+msgstr "Lag ny nøkkel"
+
+#. module: upgrade_panel_agent
+#: model_terms:ir.ui.view,arch_db:upgrade_panel_agent.upgrade_agent_wizard_form
+msgid "Revoke key"
+msgstr "Trekk tilbake nøkkel"
+
+#. module: upgrade_panel_agent
+#: model_terms:ir.ui.view,arch_db:upgrade_panel_agent.upgrade_agent_wizard_form
+msgid "Revoke the key? The panel can no longer connect."
+msgstr "Trekke tilbake nøkkelen? Panelet kan da ikke lenger koble til."
+
+#. module: upgrade_panel_agent
+#: model_terms:ir.ui.view,arch_db:upgrade_panel_agent.upgrade_agent_wizard_form
+msgid "2. Open access"
+msgstr "2. Åpne tilgang"
+
+#. module: upgrade_panel_agent
+#: model_terms:ir.ui.view,arch_db:upgrade_panel_agent.upgrade_agent_wizard_form
+msgid "e.g. 203.0.113.10"
+msgstr "f.eks. 203.0.113.10"
+
+#. module: upgrade_panel_agent
+#: model_terms:ir.ui.view,arch_db:upgrade_panel_agent.upgrade_agent_wizard_form
+msgid "Open access"
+msgstr "Åpne tilgang"
+
+#. module: upgrade_panel_agent
+#: model_terms:ir.ui.view,arch_db:upgrade_panel_agent.upgrade_agent_wizard_form
+msgid "Close now"
+msgstr "Lukk nå"
+
+#. module: upgrade_panel_agent
+#: model_terms:ir.ui.view,arch_db:upgrade_panel_agent.upgrade_agent_wizard_form
+msgid "3. Replace from the panel (staging/test only)"
+msgstr "3. Erstatt fra panelet (bare staging/test)"
+
+#. module: upgrade_panel_agent
+#: model_terms:ir.ui.view,arch_db:upgrade_panel_agent.upgrade_agent_wizard_form
+msgid "Lets the upgrade panel replace THIS database with an upgraded copy (new database ID, neutralized). The current database is kept under a new name as a backup. Requires open access and the key. Never allow this in production."
+msgstr "Lar oppgraderingspanelet erstatte DENNE databasen med en oppgradert kopi (ny database-ID, nøytralisert). Den nåværende databasen beholdes under nytt navn som backup. Krever åpen tilgang og nøkkelen. Slå aldri dette på i produksjon."
+
+#. module: upgrade_panel_agent
+#: model_terms:ir.ui.view,arch_db:upgrade_panel_agent.upgrade_agent_wizard_form
+msgid "Allow replace"
+msgstr "Tillat erstatting"
+
+#. module: upgrade_panel_agent
+#: model_terms:ir.ui.view,arch_db:upgrade_panel_agent.upgrade_agent_wizard_form
+msgid "Allow the panel to replace this database for 24 hours? Only do this in a staging or test database."
+msgstr "La panelet erstatte denne databasen i 24 timer? Gjør dette bare i en staging- eller testdatabase."
+
+#. module: upgrade_panel_agent
+#: model_terms:ir.ui.view,arch_db:upgrade_panel_agent.upgrade_agent_wizard_form
+msgid "Block replace"
+msgstr "Blokker erstatting"
+
+#. module: upgrade_panel_agent
+#: model_terms:ir.ui.view,arch_db:upgrade_panel_agent.upgrade_agent_wizard_form
+msgid "Log"
+msgstr "Logg"
+
+#. module: upgrade_panel_agent
+#: model:ir.model,name:upgrade_panel_agent.model_upgrade_agent_log
+msgid "Upgrade panel agent log"
+msgstr "Logg for oppgraderingsagenten"
+
+#. module: upgrade_panel_agent
+#: model:ir.model.fields,field_description:upgrade_panel_agent.field_upgrade_agent_wizard__hours
+msgid "Open for (hours)"
+msgstr "Åpen i (timer)"
+
+#. module: upgrade_panel_agent
+#: model:ir.model.fields,field_description:upgrade_panel_agent.field_upgrade_agent_wizard__allowed_ips
+msgid "Allowed IP addresses"
+msgstr "Tillatte IP-adresser"
+
+#. module: upgrade_panel_agent
+#: model:ir.model.fields,help:upgrade_panel_agent.field_upgrade_agent_wizard__allowed_ips
+msgid "Comma separated IP addresses or networks (e.g. 203.0.113.10, 10.0.0.0/8). Empty: any address."
+msgstr "IP-adresser eller nettverk atskilt med komma (f.eks. 203.0.113.10, 10.0.0.0/8). Tomt: alle adresser."
+
+#. module: upgrade_panel_agent
+#: model:ir.model.fields,field_description:upgrade_panel_agent.field_upgrade_agent_wizard__new_token
+msgid "New key"
+msgstr "Ny nøkkel"
+
+#. module: upgrade_panel_agent
+#: model:ir.model.fields,field_description:upgrade_panel_agent.field_upgrade_agent_wizard__receive_ack
+msgid "This database is a staging/test copy"
+msgstr "Denne databasen er en staging-/testkopi"
+
+#. module: upgrade_panel_agent
+#: model:ir.model.fields,help:upgrade_panel_agent.field_upgrade_agent_wizard__receive_ack
+msgid "Tick to confirm that this database is NOT production before allowing the panel to replace it."
+msgstr "Huk av for å bekrefte at denne databasen IKKE er produksjon før du lar panelet erstatte den."
+
+#. module: upgrade_panel_agent
+#: code:addons/upgrade_panel_agent/models/agent.py:0
+msgid "Status"
+msgstr "Status"
+
+#. module: upgrade_panel_agent
+#: code:addons/upgrade_panel_agent/models/agent.py:0
+msgid "Open until %s UTC"
+msgstr "Åpen til %s UTC"
+
+#. module: upgrade_panel_agent
+#: code:addons/upgrade_panel_agent/models/agent.py:0
+msgid "Closed"
+msgstr "Stengt"
+
+#. module: upgrade_panel_agent
+#: code:addons/upgrade_panel_agent/models/agent.py:0
+msgid "Key"
+msgstr "Nøkkel"
+
+#. module: upgrade_panel_agent
+#: code:addons/upgrade_panel_agent/models/agent.py:0
+msgid "Set"
+msgstr "Satt"
+
+#. module: upgrade_panel_agent
+#: code:addons/upgrade_panel_agent/models/agent.py:0
+msgid "Not created yet"
+msgstr "Ikke laget ennå"
+
+#. module: upgrade_panel_agent
+#: code:addons/upgrade_panel_agent/models/agent.py:0
+msgid "Replace from panel"
+msgstr "Erstatte fra panelet"
+
+#. module: upgrade_panel_agent
+#: code:addons/upgrade_panel_agent/models/agent.py:0
+msgid "Allowed: the panel may replace this database"
+msgstr "Tillatt: panelet kan erstatte denne databasen"
+
+#. module: upgrade_panel_agent
+#: code:addons/upgrade_panel_agent/models/agent.py:0
+msgid "Not allowed (read only)"
+msgstr "Ikke tillatt (bare lesing)"
+
+#. module: upgrade_panel_agent
+#: code:addons/upgrade_panel_agent/models/agent.py:0
+msgid "Agent address"
+msgstr "Agentadresse"
+
+#. module: upgrade_panel_agent
+#: code:addons/upgrade_panel_agent/models/agent.py:0
+msgid "Database"
+msgstr "Database"
+
+#. module: upgrade_panel_agent
+#: code:addons/upgrade_panel_agent/models/agent.py:0
+msgid "Time (UTC)"
+msgstr "Tid (UTC)"
+
+#. module: upgrade_panel_agent
+#: code:addons/upgrade_panel_agent/models/agent.py:0
+msgid "Action"
+msgstr "Handling"
+
+#. module: upgrade_panel_agent
+#: code:addons/upgrade_panel_agent/models/agent.py:0
+msgid "Result"
+msgstr "Resultat"
+
+#. module: upgrade_panel_agent
+#: code:addons/upgrade_panel_agent/models/agent.py:0
+msgid "OK"
+msgstr "OK"
+
+#. module: upgrade_panel_agent
+#: code:addons/upgrade_panel_agent/models/agent.py:0
+msgid "Denied"
+msgstr "Avvist"
+
+#. module: upgrade_panel_agent
+#: code:addons/upgrade_panel_agent/models/agent.py:0
+msgid "No calls yet."
+msgstr "Ingen kall ennå."
+
+#. module: upgrade_panel_agent
+#: code:addons/upgrade_panel_agent/models/agent.py:0
+msgid "Tick «This database is a staging/test copy» first. Never allow this in production."
+msgstr "Huk først av for «Denne databasen er en staging-/testkopi». Slå aldri dette på i produksjon."
