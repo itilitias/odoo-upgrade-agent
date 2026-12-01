@@ -8,7 +8,8 @@ never shared.
 
 * Off by default. An administrator opens access for a limited number of hours.
 * A dedicated key, shown once and stored only as a hash.
-* Optional IP allowlist.
+* Optional IP allowlist. After 10 wrong keys from one IP address within 15 minutes, that
+  address is blocked for a while; access for the panel is not closed.
 * Reads by default: no drop, restore, create or rename.
 * Optional, per database and off by default: let the panel replace a staging/test database
   with an upgraded copy. Uploaded in small chunks (no proxy size limits), restored as a new
@@ -16,8 +17,9 @@ never shared.
 * Health check (read only): installed modules without code on the server, outdated
   modules, modules stuck in an operation, neutralization and recent errors in the log.
 * Every call is logged.
+* Screens in English and Norwegian (the module page too).
 """,
-    "version": "1.3.0",
+    "version": "1.4.0",
     "category": "Administration",
     "author": "ITILITI AS",
     "website": "https://itiliti.no",

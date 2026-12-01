@@ -32,7 +32,7 @@
                         <div colspan="2" class="text-muted">Lets the upgrade panel replace THIS database with an upgraded copy (new database ID, neutralized). The current database is kept under a new name as a backup. Requires open access and the key. Never allow this in production.</div>
                     </group>
                     <div>
-                        <button name="action_allow_receive" type="object" string="Allow replace" class="btn-secondary" confirm="Allow the panel to replace this database? Only do this in a staging or test database."/>
+                        <button name="action_allow_receive" type="object" string="Allow replace" class="btn-secondary" confirm="Allow the panel to replace this database for 24 hours? Only do this in a staging or test database."/>
                         <button name="action_block_receive" type="object" string="Block replace" class="btn-link"/>
                     </div>
                     <separator string="Log"/>

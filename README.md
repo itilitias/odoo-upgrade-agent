@@ -12,7 +12,7 @@ In Odoo: *Settings → Upgrade panel agent*
 2. Optionally restrict to the panel's IP, then **Open access** (default 4 hours, max 72).
 3. Paste the address and key into the panel ("New job → Via agent").
 
-By default the agent can only read a backup of its own database. Every call is logged; access closes automatically after 10 wrong keys.
+By default the agent can only read a backup of its own database. Every call is logged; after 10 wrong keys from one IP address within 15 minutes, that address is blocked for a while (access for the panel is not closed). The screens are in English and Norwegian, following the user's language.
 
 ### Health check (1.2)
 
@@ -20,7 +20,7 @@ Read only: installed modules without code on the server, modules whose code vers
 
 ### Replace a staging database (1.1)
 
-In a **staging/test** database you can let the panel replace the database with an upgraded copy: tick *This database is a staging/test copy* and press **Allow replace** (off by default, per database). The panel then uploads the copy in small chunks (no proxy upload limits), and the agent
+In a **staging/test** database you can let the panel replace the database with an upgraded copy: tick *This database is a staging/test copy* and press **Allow replace** (off by default, per database; the permission expires after 24 hours). The panel then uploads the copy in small chunks (no proxy upload limits), and the agent
 
 1. checks size and SHA-256,
 2. restores it as a new database next to the current one, with filestore,
@@ -44,12 +44,17 @@ Then add the line shown in the panel (*Settings → SSH*) to `~/.ssh/authorized_
 command="/usr/local/bin/odoo-upgrade-receive",restrict,from="<panel ip>" ssh-ed25519 AAAA… odoo-upgrade-panel
 ```
 
+Verify the script before using it: the panel shows its SHA-256 checksum under *Settings → SSH* (compare with `sha256sum /usr/local/bin/odoo-upgrade-receive`).
+For a key that only works on one server, use *Create separate key* on the same page.
+
 Optional `/etc/odoo-upgrade-receive.conf`:
 
 ```
 [receive]
 odoo_conf = /etc/odoo/odoo.conf
 allow_overwrite = false
+# Databases the panel may create/replace (wildcards ok). Empty = new databases only, never replace:
+allowed_dbs = staging-*
 after_restore =
 ```
 

@@ -1,7 +1,99 @@
 <section class="oe_container">
     <div class="oe_row oe_spaced">
         <div class="oe_span12">
-            <img class="img img-fluid" src="banner.png" alt="Upgrade Panel Agent fra ITILITI"/>
+            <img class="img img-fluid" src="banner.png" alt="Upgrade Panel Agent by ITILITI"/>
+            <p class="oe_mt16"><strong>English</strong> · <a href="#norsk">Norsk</a></p>
+        </div>
+    </div>
+</section>
+
+<section class="oe_container" id="english">
+    <div class="oe_row oe_spaced">
+        <div class="oe_span12">
+            <h2 class="oe_slogan">Upgrade Odoo without opening the database manager</h2>
+            <p class="oe_mt32">
+                The agent is a small module that connects the customer's Odoo to the upgrade panel from ITILITI.
+                The panel can fetch a backup of the database and, in a staging or test database, put in an upgraded copy.
+                <code>list_db</code> can stay off, and the master password is never shared.
+            </p>
+        </div>
+    </div>
+</section>
+
+<section class="oe_container oe_dark">
+    <div class="oe_row oe_spaced">
+        <div class="oe_span4">
+            <h3>Off by default</h3>
+            <p>Nothing works until an administrator creates a key and opens access for a time window (default 4 hours, at most 72).</p>
+        </div>
+        <div class="oe_span4">
+            <h3>Key and IP list</h3>
+            <p>The key is shown once and stored only as a hash. You can restrict access to the panel's IP address. After 10 wrong keys from the same IP address within 15 minutes, that address is blocked for a while. Access for the panel is not closed.</p>
+        </div>
+        <div class="oe_span4">
+            <h3>Everything is logged</h3>
+            <p>Every call appears in the log on the agent page: time, IP address, what was done and whether it was accepted.</p>
+        </div>
+    </div>
+</section>
+
+<section class="oe_container">
+    <div class="oe_row oe_spaced">
+        <div class="oe_span12">
+            <h2 class="oe_slogan">How it works</h2>
+            <img class="img img-fluid" src="slik-virker-det.png" alt="Fetch a backup and replace staging, step by step"/>
+            <p class="oe_mt32">
+                <strong>Fetching a backup</strong> works in both production and staging, and only reads. The backup is made in the background
+                and fetched in chunks, so large databases and limits in the proxy in front of Odoo are not a problem.
+            </p>
+            <p>
+                <strong>Replacing staging</strong> must be switched on for each database, and only in staging or test. The permission expires by itself after 24 hours.
+                The panel sends the upgraded copy in small chunks. The agent checks the checksum, restores the copy
+                as a new database, neutralizes it (scheduled actions, outgoing email and payments are switched off, and it gets a new database ID),
+                and swaps it in. The old database is kept as <code>&lt;database&gt;_forrige_&lt;time&gt;</code>
+                ("forrige" is Norwegian for "previous"), so you can go back. If anything fails before the swap, staging is unchanged.
+            </p>
+        </div>
+    </div>
+</section>
+
+<section class="oe_container oe_dark">
+    <div class="oe_row oe_spaced">
+        <div class="oe_span12">
+            <h2 class="oe_slogan">Setup</h2>
+            <img class="img img-fluid" src="oppsett.png" alt="The agent page in Odoo: key, open access and replace"/>
+            <ol class="oe_mt32">
+                <li>Install the module and open <strong>Settings → Upgrade panel agent</strong>.</li>
+                <li>Press <strong>Create new key</strong> and copy the key to the panel.</li>
+                <li>Optionally enter the panel's IP address, and press <strong>Open access</strong>.</li>
+                <li>Only in staging or test: tick <strong>This database is a staging/test copy</strong> and press <strong>Allow replace</strong>.</li>
+                <li>When you are done: <strong>Block replace</strong> and <strong>Close now</strong>.</li>
+            </ol>
+            <p>Never switch on "Allow replace" in production. The upgrade panel never uploads to production either.</p>
+        </div>
+    </div>
+</section>
+
+<section class="oe_container">
+    <div class="oe_row oe_spaced">
+        <div class="oe_span12">
+            <h2 class="oe_slogan">Installation</h2>
+            <ul>
+                <li><strong>CloudPepper:</strong> the instance → Addons → <em>Add Git repository</em> with <code>https://github.com/itilitias/odoo-upgrade-agent</code>, branch <code>main</code>.</li>
+                <li><strong>Skysize and Odoo.sh:</strong> put the folder <code>upgrade_panel_agent</code> in the repository they deploy from.</li>
+                <li><strong>Own server:</strong> copy the folder into a directory in <code>addons_path</code>, and restart Odoo.</li>
+            </ul>
+            <p>The module has Python code, so it cannot be installed with "Import module". It works on Odoo 17, 18, 19 and 20, Community and Enterprise. The screens are in English and Norwegian, following the user's language.</p>
+            <p class="oe_mt32">Made by <strong>ITILITI AS</strong>.</p>
+        </div>
+    </div>
+</section>
+
+<section class="oe_container" id="norsk">
+    <div class="oe_row oe_spaced">
+        <div class="oe_span12">
+            <hr/>
+            <p><a href="#english">English</a> · <strong>Norsk</strong></p>
         </div>
     </div>
 </section>
@@ -27,7 +119,7 @@
         </div>
         <div class="oe_span4">
             <h3>Nøkkel og IP-liste</h3>
-            <p>Nøkkelen vises én gang og lagres bare som hash. Du kan begrense til panelets IP-adresse. Etter 10 feil nøkler stenges tilgangen.</p>
+            <p>Nøkkelen vises én gang og lagres bare som hash. Du kan begrense til panelets IP-adresse. Etter 10 feil nøkler fra samme IP-adresse innen 15 minutter blokkeres den adressen en stund. Tilgangen for panelet stenges ikke.</p>
         </div>
         <div class="oe_span4">
             <h3>Alt logges</h3>
@@ -46,7 +138,7 @@
                 og hentes i biter, så store databaser og grenser i proxyen foran Odoo er ikke et problem.
             </p>
             <p>
-                <strong>Erstatte staging</strong> må slås på for hver database, og bare i staging eller test.
+                <strong>Erstatte staging</strong> må slås på for hver database, og bare i staging eller test. Tillatelsen utløper av seg selv etter 24 timer.
                 Panelet sender den oppgraderte kopien i små biter. Agenten kontrollerer sjekksummen, gjenoppretter kopien
                 som en ny database, nøytraliserer den (planlagte handlinger, utgående e-post og betalinger slås av, og den får ny database-ID),
                 og bytter den inn. Den gamle databasen beholdes som <code>&lt;database&gt;_forrige_&lt;tid&gt;</code>,
@@ -62,13 +154,13 @@
             <h2 class="oe_slogan">Oppsett</h2>
             <img class="img img-fluid" src="oppsett.png" alt="Agentsiden i Odoo: nøkkel, åpne tilgang og erstatte"/>
             <ol class="oe_mt32">
-                <li>Installer modulen og åpne <strong>Innstillinger → Upgrade panel agent</strong>.</li>
-                <li>Trykk <strong>Create new key</strong> og kopier nøkkelen til panelet.</li>
-                <li>Fyll eventuelt inn panelets IP-adresse, og trykk <strong>Open access</strong>.</li>
-                <li>Bare i staging eller test: huk av <strong>This database is a staging/test copy</strong> og trykk <strong>Allow replace</strong>.</li>
-                <li>Når du er ferdig: <strong>Block replace</strong> og <strong>Close now</strong>.</li>
+                <li>Installer modulen og åpne <strong>Innstillinger → Oppgraderingsagent</strong>.</li>
+                <li>Trykk <strong>Lag ny nøkkel</strong> og kopier nøkkelen til panelet.</li>
+                <li>Fyll eventuelt inn panelets IP-adresse, og trykk <strong>Åpne tilgang</strong>.</li>
+                <li>Bare i staging eller test: huk av <strong>Denne databasen er en staging-/testkopi</strong> og trykk <strong>Tillat erstatting</strong>.</li>
+                <li>Når du er ferdig: <strong>Blokker erstatting</strong> og <strong>Lukk nå</strong>.</li>
             </ol>
-            <p>Slå aldri på «Allow replace» i produksjon. Oppgraderingspanelet laster heller aldri opp til produksjon.</p>
+            <p>Slå aldri på «Tillat erstatting» i produksjon. Oppgraderingspanelet laster heller aldri opp til produksjon.</p>
         </div>
     </div>
 </section>
@@ -82,7 +174,7 @@
                 <li><strong>Skysize og Odoo.sh:</strong> legg mappen <code>upgrade_panel_agent</code> i repoet de deployer fra.</li>
                 <li><strong>Egen server:</strong> kopier mappen inn i en mappe som står i <code>addons_path</code>, og start Odoo på nytt.</li>
             </ul>
-            <p>Modulen har Python-kode, så den kan ikke installeres med «Importer modul». Den virker på Odoo 17, 18, 19 og 20, Community og Enterprise.</p>
+            <p>Modulen har Python-kode, så den kan ikke installeres med «Importer modul». Den virker på Odoo 17, 18, 19 og 20, Community og Enterprise. Skjermbildene er på norsk og engelsk, etter brukerens språk.</p>
             <p class="oe_mt32">Laget av <strong>ITILITI AS</strong>.</p>
         </div>
     </div>

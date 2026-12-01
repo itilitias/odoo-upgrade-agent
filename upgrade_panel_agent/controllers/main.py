@@ -34,7 +34,9 @@ import hashlib
 from ..models.agent import get_param, hash_token, open_until, receive_allowed, set_param
 
 _logger = logging.getLogger(__name__)
-MAX_FAILS = 10
+MAX_FAILS = 10          # feil nøkkel fra én IP-adresse innenfor FAIL_WINDOW før adressen blokkeres
+FAIL_WINDOW = 900       # sekunder
+_FAILS: dict = {}       # ip -> [antall, første feil]. Per prosess; en angriper kan ikke stenge agenten for panelet
 CHUNK_MAX = 64 * 1024 * 1024
 
 BACKUP_SCRIPT = r"""
@@ -85,6 +87,29 @@ def q(name):
     return '"' + name.replace('"', '""') + '"'
 def lit(value):
     return "'" + str(value).replace("'", "''") + "'"
+def safe_join(base, rel):
+    # En sti som "filestore//etc/x" gir os.path.join(base, "/etc/x") = "/etc/x": alt som ender utenfor base avvises.
+    base_n = os.path.realpath(base)
+    dest = os.path.realpath(os.path.join(base_n, rel))
+    if dest == base_n or os.path.commonpath([base_n, dest]) != base_n:
+        raise RuntimeError("invalid path in backup: " + rel)
+    return dest
+FIXED_PSQL = {13: 22, 14: 19, 15: 14, 16: 10, 17: 6}
+def safe_restore(psql_bin, db, dump):
+    # Kjør dump.sql i restricted-modus (CVE-2025-8714): psql avviser da metakommandoer som bakstrek-utropstegn.
+    import re, secrets, tempfile
+    out = subprocess.run([psql_bin, "--version"], capture_output=True, text=True).stdout
+    m = re.search(r"(\d+)(?:\.(\d+))?", out)
+    major, minor = (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
+    if not (major >= 18 or (major in FIXED_PSQL and minor >= FIXED_PSQL[major])):
+        raise RuntimeError("psql too old for safe restore (%s); need 13.22, 14.19, 15.14, 16.10, 17.6 or newer" % out.strip())
+    key = secrets.token_hex(16)
+    with tempfile.TemporaryDirectory() as tmp:
+        head, tail = os.path.join(tmp, "head.sql"), os.path.join(tmp, "tail.sql")
+        open(head, "w").write("\\restrict " + key + "\n")
+        open(tail, "w").write("\n\\unrestrict " + key + "\n")
+        return subprocess.run([psql_bin, "-X", "-q", "-o", os.devnull, "-d", db, "-f", head, "-f", dump, "-f", tail],
+                              capture_output=True, text=True)
 def sql(db, *stmts, check=True):
     args = [psql, "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-d", db]
     for st in stmts:
@@ -116,7 +141,8 @@ try:
         zf.extract("dump.sql", work)
         for info in zf.infolist():
             if info.filename.startswith("filestore/") and not info.is_dir():
-                dest = os.path.join(target_fs, info.filename[len("filestore/"):])
+                os.makedirs(target_fs, exist_ok=True)
+                dest = safe_join(target_fs, info.filename[len("filestore/"):])
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
                 with zf.open(info) as src, open(dest, "wb") as out:
                     shutil.copyfileobj(src, out, 1024 * 1024)
@@ -124,8 +150,7 @@ try:
     os.remove(path)
     write(state="running", step="restore")
     sql("postgres", "CREATE DATABASE %s TEMPLATE template0 ENCODING 'UTF8'" % q(new))
-    p = subprocess.run([psql, "-X", "-q", "-o", os.devnull, "-d", new, "-f", os.path.join(work, "dump.sql")],
-                       capture_output=True, text=True)
+    p = safe_restore(psql, new, os.path.join(work, "dump.sql"))
     os.remove(os.path.join(work, "dump.sql"))
     if sql(new, "SELECT count(*) FROM information_schema.tables WHERE table_name = 'ir_module_module'") != "1":
         raise RuntimeError("restore failed: " + p.stderr.strip()[-400:])
@@ -280,6 +305,33 @@ def _registry(dbname):
     return Registry(dbname)
 
 
+def _blocked(ip):
+    rec = _FAILS.get(ip)
+    if not rec:
+        return False
+    if time.time() - rec[1] > FAIL_WINDOW:
+        _FAILS.pop(ip, None)
+        return False
+    return rec[0] >= MAX_FAILS
+
+
+def _record_fail(ip):
+    now = time.time()
+    rec = _FAILS.get(ip)
+    if not rec or now - rec[1] > FAIL_WINDOW:
+        if len(_FAILS) > 5000:   # ikke la tabellen vokse uten grense
+            _FAILS.clear()
+        rec = _FAILS[ip] = [0, now]
+    rec[0] += 1
+
+
+def _unknown(ip):
+    """Samme svar for ukjent database, manglende modul og feil nøkkel, så databasenavn ikke kan gjettes."""
+    _record_fail(ip)
+    time.sleep(1)
+    return _json({"error": "Wrong key or unknown database."}, 401)
+
+
 def _json(data, status=200):
     return request.make_response(json.dumps(data), headers=[("Content-Type", "application/json"), ("Cache-Control", "no-store")], status=status)
 
@@ -308,37 +360,35 @@ class UpgradePanelAgent(http.Controller):
     def _run(self, action, handler):
         """Felles: velg database, kontroller tilgang, logg kallet, kjør handler(env, dbname)."""
         ip = request.httprequest.remote_addr or ""
+        if _blocked(ip):
+            return _json({"error": "Too many wrong attempts from this address. Try again later."}, 429)
         dbname = _pick_db()
         if not dbname:
-            return _json({"error": "Unknown database. Pass ?db=<name>."}, 404)
+            return _unknown(ip)
         try:
             registry = _registry(dbname)
         except Exception:
-            return _json({"error": "Unknown database."}, 404)
+            return _unknown(ip)
         with registry.cursor() as cr:
             env = api.Environment(cr, SUPERUSER_ID, {})
             if "upgrade.agent.log" not in env:
-                return _json({"error": "The agent module is not installed in this database."}, 404)
+                return _unknown(ip)
             log = env["upgrade.agent.log"]
             auth = request.httprequest.headers.get("Authorization") or ""
             token = auth[7:].strip() if auth.startswith("Bearer ") else ""
             expected = get_param(env, "token_hash")
             if not open_until(env):
-                log.add(ip, action, False, "access is closed")
+                # Ingen logging her: uautentiserte kall skal ikke kunne fylle loggen mens tilgangen er stengt
                 return _json({"error": "Access is closed. Open it in Settings > Upgrade panel agent."}, 403)
             if not _ip_allowed(ip, get_param(env, "allowed_ips")):
                 log.add(ip, action, False, "IP not allowed")
                 return _json({"error": f"IP address {ip} is not allowed."}, 403)
             if not expected or not token or not hmac.compare_digest(hash_token(token), expected):
-                fails = int(get_param(env, "fail_count", "0") or 0) + 1
-                set_param(env, "fail_count", str(fails))
-                if fails >= MAX_FAILS:
-                    set_param(env, "open_until", "")
-                    log.add(ip, action, False, "wrong key; access closed after repeated failures")
-                else:
-                    log.add(ip, action, False, "wrong key")
+                _record_fail(ip)
+                log.add(ip, action, False, "wrong key")
                 time.sleep(1)
-                return _json({"error": "Wrong key."}, 401)
+                return _json({"error": "Wrong key or unknown database."}, 401)
+            _FAILS.pop(ip, None)
             try:
                 return handler(env, dbname, log, ip)
             except Exception as exc:
