@@ -43,6 +43,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 
 VERSION = "1.2"
@@ -117,7 +118,7 @@ def safe_restore(s, name, dump):
             f.write("\\restrict " + key + "\n")
         with open(tail, "w") as f:
             f.write("\n\\unrestrict " + key + "\n")
-        return subprocess.run(["psql", "-X", "-q", "-o", "/dev/null", "-d", name, "-f", head, "-f", dump, "-f", tail],
+        return subprocess.run(["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-o", "/dev/null", "-d", name, "-f", head, "-f", dump, "-f", tail],
                               env=s["env"], capture_output=True, text=True)
 
 
@@ -273,40 +274,71 @@ def cmd_restore(s, args):
                 zf.extract(n, fs_tmp)
         os.remove(path)
 
-        if db_exists(s, name):
-            say(f"sletter gamle «{name}»")
-            psql(s, f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{name}' AND pid <> pg_backend_pid()")
-            r = subprocess.run(["dropdb", name], env=s["env"], capture_output=True, text=True)
+        # SEC-020: den nye databasen bygges ved siden av og byttes inn først når alt er kontrollert.
+        # Feiler noe på veien, fjernes bare kopien; originalen er urørt.
+        stamp = time.strftime("%Y%m%d%H%M%S")
+        tmpdb = (name + "_upn_" + stamp)[:63]
+        old_db = (name + "_forrige_" + stamp)[:63]
+        fs_root = os.path.join(s["data_dir"], "filestore")
+        tmp_fs = os.path.join(fs_root, tmpdb)
+        target = os.path.join(fs_root, name)
+        old_fs = os.path.join(fs_root, old_db)
+        swapped = False
+        try:
+            say("lager database")
+            r = subprocess.run(["createdb", "-T", "template0", "-E", "UTF8", tmpdb], env=s["env"], capture_output=True, text=True)
             if r.returncode != 0:
-                fail(f"dropdb: {r.stderr.strip()[:300]}")
-        say("lager database")
-        r = subprocess.run(["createdb", "-T", "template0", "-E", "UTF8", name], env=s["env"], capture_output=True, text=True)
-        if r.returncode != 0:
-            fail(f"createdb: {r.stderr.strip()[:300]}")
-        say("gjenoppretter database")
-        r = safe_restore(s, name, os.path.join(work, "dump.sql"))
-        tables = psql(s, "SELECT count(*) FROM information_schema.tables WHERE table_name = 'ir_module_module'", db=name)
-        if tables != "1":
-            fail(f"gjenopprettingen feilet: {r.stderr.strip()[-300:]}")
+                fail(f"createdb: {r.stderr.strip()[:300]}")
+            say("gjenoppretter database")
+            r = safe_restore(s, tmpdb, os.path.join(work, "dump.sql"))
+            if r.returncode != 0:
+                fail(f"gjenopprettingen feilet: {r.stderr.strip()[-300:]}")
+            tables = psql(s, "SELECT count(*) FROM information_schema.tables WHERE table_name = 'ir_module_module'", db=tmpdb)
+            if tables != "1":
+                fail(f"gjenopprettingen feilet: {r.stderr.strip()[-300:]}")
 
-        say("kopierer filestore")
-        target = os.path.join(s["data_dir"], "filestore", name)
-        if os.path.exists(target):
-            shutil.rmtree(target)
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        src = os.path.join(work, "fs", "filestore")
-        if os.path.isdir(src):
-            shutil.move(src, target)
-        else:
-            os.makedirs(target)
+            say("kopierer filestore")
+            os.makedirs(fs_root, exist_ok=True)
+            src = os.path.join(work, "fs", "filestore")
+            if os.path.isdir(src):
+                shutil.move(src, tmp_fs)
+            else:
+                os.makedirs(tmp_fs)
 
-        if neutralize:
-            say("slår av e-post og planlagte handlinger (testkopi)")
-            for stmt in NEUTRALIZE:
-                p = subprocess.run(["psql", "-X", "-q", "-At", "-d", name, "-c", stmt], env=s["env"],
-                                   capture_output=True, text=True)
-                if p.returncode != 0 and "does not exist" not in p.stderr:   # manglende tabell (modul ikke installert) er greit
-                    fail(f"kunne ikke nøytralisere kopien: {p.stderr.strip()[:200]}")
+            if neutralize:
+                say("slår av e-post og planlagte handlinger (testkopi)")
+                for stmt in NEUTRALIZE:
+                    p = subprocess.run(["psql", "-X", "-q", "-At", "-d", tmpdb, "-c", stmt], env=s["env"],
+                                       capture_output=True, text=True)
+                    if p.returncode != 0 and "does not exist" not in p.stderr:   # manglende tabell (modul ikke installert) er greit
+                        fail(f"kunne ikke nøytralisere kopien: {p.stderr.strip()[:200]}")
+
+            say("bytter inn den nye databasen")
+            had_old = db_exists(s, name)
+            for d in (name, tmpdb):
+                psql(s, f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{d}' AND pid <> pg_backend_pid()")
+            if had_old:
+                psql(s, f'ALTER DATABASE "{name}" RENAME TO "{old_db}"')
+            try:
+                psql(s, f'ALTER DATABASE "{tmpdb}" RENAME TO "{name}"')
+                if os.path.exists(target):
+                    os.rename(target, old_fs)
+                os.rename(tmp_fs, target)
+                swapped = True
+            except BaseException:
+                # Tilbake til original: databasen og filestore flyttes tilbake i omvendt rekkefølge
+                if not os.path.exists(target) and os.path.exists(old_fs):
+                    os.rename(old_fs, target)
+                if had_old:
+                    psql(s, f'ALTER DATABASE "{name}" RENAME TO "{tmpdb}"', check=False)
+                    psql(s, f'ALTER DATABASE "{old_db}" RENAME TO "{name}"', check=False)
+                raise
+            if had_old:
+                say(f"den forrige databasen er beholdt som «{old_db}»")
+        finally:
+            if not swapped:
+                subprocess.run(["dropdb", "--if-exists", tmpdb], env=s["env"], capture_output=True, text=True)
+                shutil.rmtree(tmp_fs, ignore_errors=True)
 
         if s["after_restore"]:
             say("kjører after_restore")

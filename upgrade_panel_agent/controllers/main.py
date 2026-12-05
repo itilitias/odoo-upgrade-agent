@@ -108,7 +108,7 @@ def safe_restore(psql_bin, db, dump):
         head, tail = os.path.join(tmp, "head.sql"), os.path.join(tmp, "tail.sql")
         open(head, "w").write("\\restrict " + key + "\n")
         open(tail, "w").write("\n\\unrestrict " + key + "\n")
-        return subprocess.run([psql_bin, "-X", "-q", "-o", os.devnull, "-d", db, "-f", head, "-f", dump, "-f", tail],
+        return subprocess.run([psql_bin, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-o", os.devnull, "-d", db, "-f", head, "-f", dump, "-f", tail],
                               capture_output=True, text=True)
 def sql(db, *stmts, check=True):
     args = [psql, "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-d", db]
@@ -123,13 +123,27 @@ new = (dbname + "_upn_" + stamp)[:63]
 bak = (dbname + "_forrige_" + stamp)[:63]
 fs = os.path.join(data_dir, "filestore")
 swapped = False
+# (tabell, påkrevd, setning, sjekk som skal gi 0 etterpå). Påkrevde tabeller finnes i alle Odoo-versjoner; de andre
+# nøytraliseres bare der modulen er installert. Feil i en setning eller en sjekk som ikke gir 0 stopper restore (SEC-004).
 NEUTRALIZE = [
-    "UPDATE ir_cron SET active = false",
-    "UPDATE ir_mail_server SET active = false",
-    "UPDATE fetchmail_server SET active = false",
-    "UPDATE payment_provider SET state = 'disabled' WHERE state <> 'disabled'",
-    "UPDATE ir_config_parameter SET value = gen_random_uuid()::text WHERE key = 'database.uuid'",
+    ("ir_cron", True, "UPDATE ir_cron SET active = false", "SELECT count(*) FROM ir_cron WHERE active"),
+    ("ir_mail_server", True, "UPDATE ir_mail_server SET active = false", "SELECT count(*) FROM ir_mail_server WHERE active"),
+    ("fetchmail_server", False, "UPDATE fetchmail_server SET active = false", "SELECT count(*) FROM fetchmail_server WHERE active"),
+    ("payment_provider", False, "UPDATE payment_provider SET state = 'disabled' WHERE state <> 'disabled'",
+     "SELECT count(*) FROM payment_provider WHERE state <> 'disabled'"),
+    ("payment_acquirer", False, "UPDATE payment_acquirer SET state = 'disabled' WHERE state <> 'disabled'",
+     "SELECT count(*) FROM payment_acquirer WHERE state <> 'disabled'"),
+    ("ir_config_parameter", True, "UPDATE ir_config_parameter SET value = gen_random_uuid()::text WHERE key = 'database.uuid'", None),
 ]
+def neutralize(db):
+    for table, required, stmt, left in NEUTRALIZE:
+        if sql(db, "SELECT to_regclass('public.%s') IS NOT NULL" % table) != "t":
+            if required:
+                raise RuntimeError("neutralize: required table %s is missing; nothing was replaced" % table)
+            continue
+        sql(db, stmt)
+        if left and sql(db, left) != "0":
+            raise RuntimeError("neutralize: %s still active after neutralizing; nothing was replaced" % table)
 try:
     write(state="running", step="unpack")
     path = os.path.join(work, "incoming.zip")
@@ -152,13 +166,14 @@ try:
     sql("postgres", "CREATE DATABASE %s TEMPLATE template0 ENCODING 'UTF8'" % q(new))
     p = safe_restore(psql, new, os.path.join(work, "dump.sql"))
     os.remove(os.path.join(work, "dump.sql"))
+    if p.returncode != 0:
+        raise RuntimeError("restore failed: " + p.stderr.strip()[-400:])
     if sql(new, "SELECT count(*) FROM information_schema.tables WHERE table_name = 'ir_module_module'") != "1":
         raise RuntimeError("restore failed: " + p.stderr.strip()[-400:])
     if sql(new, "SELECT state FROM ir_module_module WHERE name = 'upgrade_panel_agent'") != "installed":
         raise RuntimeError("the copy does not have upgrade_panel_agent installed; nothing was replaced")
     write(state="running", step="neutralize")
-    for st in NEUTRALIZE:
-        sql(new, st, check=False)
+    neutralize(new)
     # Agentens innstillinger (nøkkel, tilgang, IP-liste, erstatte) følger med, så panelet kan fortsette
     rows = sql(dbname, "SELECT key || chr(9) || coalesce(value, '') FROM ir_config_parameter WHERE key LIKE 'upgrade\\_panel\\_agent.%'")
     stmts = ["DELETE FROM ir_config_parameter WHERE key LIKE 'upgrade\\_panel\\_agent.%'"]
