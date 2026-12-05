@@ -33,7 +33,9 @@ Skriptet bruker psql/createdb/dropdb fra serveren og trenger ingen andre pakker.
 """
 
 import configparser
+import fcntl
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -120,6 +122,16 @@ def load_settings():
 FIXED_PSQL = {13: 22, 14: 19, 15: 14, 16: 10, 17: 6}
 
 
+def strip_restrict(src, dst):
+    """Fjern \\restrict/\\unrestrict-linjer fra dumpen (nyere pg_dump skriver dem selv). Ellers kan dumpen
+    avslutte vår restricted-modus med en egen nøkkel, og psql avviser dessuten nøstede \\restrict."""
+    pat = re.compile(rb"^\\(un)?restrict(\s|$)")
+    with open(src, "rb") as fi, open(dst, "wb") as fo:
+        for line in fi:
+            if not pat.match(line):
+                fo.write(line)
+
+
 def safe_restore(s, name, dump):
     """Kjør dump.sql i restricted-modus (CVE-2025-8714): psql avviser da \\! og andre metakommandoer."""
     out = subprocess.run(["psql", "--version"], env=s["env"], capture_output=True, text=True).stdout
@@ -134,7 +146,9 @@ def safe_restore(s, name, dump):
             f.write("\\restrict " + key + "\n")
         with open(tail, "w") as f:
             f.write("\n\\unrestrict " + key + "\n")
-        return subprocess.run(["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-o", "/dev/null", "-d", name, "-f", head, "-f", dump, "-f", tail],
+        clean = os.path.join(tmp, "clean.sql")
+        strip_restrict(dump, clean)
+        return subprocess.run(["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-o", "/dev/null", "-d", name, "-f", head, "-f", clean, "-f", tail],
                               env=s["env"], capture_output=True, text=True)
 
 
@@ -146,12 +160,21 @@ def psql(s, sql, db="postgres", check=True):
 
 
 HARD_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
+SYSTEM_DBS = {"postgres", "template0", "template1"}
+
+
+def derived_name(name, tag, stamp, rnd):
+    """Midlertidig navn som alltid er forskjellig fra name og maks 63 tegn (også når name er 63 tegn)."""
+    tail = f"_{tag}_{stamp}_{rnd}"
+    return name[:63 - len(tail)] + tail
 
 
 def check_name(s, name):
     """Databasenavnet må passe både et fast, strengt mønster og db_pattern (som admin kan stramme inn)."""
     if not HARD_NAME.fullmatch(name or "") or not re.fullmatch(s["db_pattern"], name):
         fail("ugyldig databasenavn")
+    if name.lower() in SYSTEM_DBS:
+        fail("systemdatabaser kan aldri brukes")
 
 
 def name_allowed(s, name):
@@ -265,6 +288,12 @@ def cmd_restore(s, args):
             fail("å erstatte en database krever at navnet står i allowed_dbs i /etc/odoo-upgrade-receive.conf")
 
     os.makedirs(s["data_dir"], exist_ok=True)
+    # Én gjenoppretting om gangen per databasenavn
+    lock = open(os.path.join(s["data_dir"], ".upgrade-receive-" + hashlib.sha256(name.encode()).hexdigest()[:16] + ".lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fail(f"en annen gjenoppretting av «{name}» pågår")
     work = tempfile.mkdtemp(prefix=".upgrade-receive-", dir=s["data_dir"])
     try:
         say("tar imot backup")
@@ -293,8 +322,11 @@ def cmd_restore(s, args):
         # SEC-020: den nye databasen bygges ved siden av og byttes inn først når alt er kontrollert.
         # Feiler noe på veien, fjernes bare kopien; originalen er urørt.
         stamp = time.strftime("%Y%m%d%H%M%S")
-        tmpdb = (name + "_upn_" + stamp)[:63]
-        old_db = (name + "_forrige_" + stamp)[:63]
+        rnd = secrets.token_hex(2)
+        tmpdb = derived_name(name, "upn", stamp, rnd)
+        old_db = derived_name(name, "forrige", stamp, rnd)
+        assert tmpdb != name and old_db != name and tmpdb != old_db
+        created = False
         fs_root = os.path.join(s["data_dir"], "filestore")
         tmp_fs = os.path.join(fs_root, tmpdb)
         target = os.path.join(fs_root, name)
@@ -305,6 +337,7 @@ def cmd_restore(s, args):
             r = subprocess.run(["createdb", "-T", "template0", "-E", "UTF8", tmpdb], env=s["env"], capture_output=True, text=True)
             if r.returncode != 0:
                 fail(f"createdb: {r.stderr.strip()[:300]}")
+            created = True
             say("gjenoppretter database")
             r = safe_restore(s, tmpdb, os.path.join(work, "dump.sql"))
             if r.returncode != 0:
@@ -348,13 +381,17 @@ def cmd_restore(s, args):
             if had_old:
                 say(f"den forrige databasen er beholdt som «{old_db}»")
         finally:
-            if not swapped:
+            if created and not swapped:
                 subprocess.run(["dropdb", "--if-exists", tmpdb], env=s["env"], capture_output=True, text=True)
                 shutil.rmtree(tmp_fs, ignore_errors=True)
 
         if s["after_restore"]:
             say("kjører after_restore")
-            subprocess.run(shlex.split(s["after_restore"]), env=s["env"])
+            ar = subprocess.run(shlex.split(s["after_restore"]), env=s["env"])
+            if ar.returncode != 0:
+                say(f"ADVARSEL: after_restore feilet (kode {ar.returncode}); databasen er byttet inn, men tjenesten er kanskje ikke startet på nytt")
+                print(f"OK {name} (after_restore feilet)", flush=True)
+                sys.exit(3)
         print(f"OK {name}", flush=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
