@@ -108,7 +108,13 @@ def safe_restore(psql_bin, db, dump):
         head, tail = os.path.join(tmp, "head.sql"), os.path.join(tmp, "tail.sql")
         open(head, "w").write("\\restrict " + key + "\n")
         open(tail, "w").write("\n\\unrestrict " + key + "\n")
-        return subprocess.run([psql_bin, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-o", os.devnull, "-d", db, "-f", head, "-f", dump, "-f", tail],
+        clean = os.path.join(tmp, "clean.sql")
+        pat = re.compile(rb"^\\(un)?restrict(\s|$)")
+        with open(dump, "rb") as fi, open(clean, "wb") as fo:
+            for line in fi:
+                if not pat.match(line):
+                    fo.write(line)
+        return subprocess.run([psql_bin, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-o", os.devnull, "-d", db, "-f", head, "-f", clean, "-f", tail],
                               capture_output=True, text=True)
 def sql(db, *stmts, check=True):
     args = [psql, "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-d", db]
@@ -118,11 +124,20 @@ def sql(db, *stmts, check=True):
     if check and p.returncode != 0:
         raise RuntimeError("psql: " + p.stderr.strip()[-400:])
     return p.stdout.strip()
-stamp = time.strftime("%Y%m%d%H%M%S")
-new = (dbname + "_upn_" + stamp)[:63]
-bak = (dbname + "_forrige_" + stamp)[:63]
+import secrets
+def derived(name, tag):
+    # Alltid forskjellig fra name og maks 63 tegn, også når name er 63 tegn; tilfeldig del mot kollisjon samme sekund.
+    tail = "_%s_%s_%s" % (tag, time.strftime("%Y%m%d%H%M%S"), secrets.token_hex(2))
+    return name[:63 - len(tail)] + tail
+if dbname.lower() in ("postgres", "template0", "template1"):
+    write(state="failed", error="system databases can never be replaced", swapped=False)
+    sys.exit(0)
+new = derived(dbname, "upn")
+bak = derived(dbname, "forrige")
+assert new != dbname and bak != dbname and new != bak
 fs = os.path.join(data_dir, "filestore")
 swapped = False
+created = False
 # (tabell, påkrevd, setning, sjekk som skal gi 0 etterpå). Påkrevde tabeller finnes i alle Odoo-versjoner; de andre
 # nøytraliseres bare der modulen er installert. Feil i en setning eller en sjekk som ikke gir 0 stopper restore (SEC-004).
 NEUTRALIZE = [
@@ -164,6 +179,7 @@ try:
     os.remove(path)
     write(state="running", step="restore")
     sql("postgres", "CREATE DATABASE %s TEMPLATE template0 ENCODING 'UTF8'" % q(new))
+    created = True
     p = safe_restore(psql, new, os.path.join(work, "dump.sql"))
     os.remove(os.path.join(work, "dump.sql"))
     if p.returncode != 0:
@@ -203,7 +219,9 @@ try:
     write(state="done", backup=bak)
 except Exception as exc:
     if not swapped:
-        sql("postgres", "DROP DATABASE IF EXISTS %s" % q(new), check=False)
+        if created:
+            sql("postgres", "DROP DATABASE IF EXISTS %s" % q(new), check=False)
+        sql("postgres", "ALTER DATABASE %s ALLOW_CONNECTIONS true" % q(dbname), check=False)
         shutil.rmtree(os.path.join(fs, new), ignore_errors=True)
     write(state="failed", error=str(exc)[-600:], swapped=swapped)
 finally:
