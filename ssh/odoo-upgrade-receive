@@ -49,13 +49,29 @@ import zipfile
 VERSION = "1.2"
 CONF = os.environ.get("ODOO_UPGRADE_RECEIVE_CONF", "/etc/odoo-upgrade-receive.conf")
 
+# (tabell, påkrevd, setning, sjekk som skal gi 0 etterpå). Påkrevde tabeller finnes i alle Odoo-versjoner; de andre
+# nøytraliseres bare der modulen er installert. Feil i en setning eller en sjekk som ikke gir 0 stopper restore (SEC-004).
 NEUTRALIZE = [
-    "UPDATE ir_cron SET active = false",
-    "UPDATE ir_mail_server SET active = false",
-    "UPDATE fetchmail_server SET active = false",
-    "UPDATE payment_provider SET state = 'disabled' WHERE state <> 'disabled'",
-    "UPDATE ir_config_parameter SET value = gen_random_uuid()::text WHERE key = 'database.uuid'",
+    ("ir_cron", True, "UPDATE ir_cron SET active = false", "SELECT count(*) FROM ir_cron WHERE active"),
+    ("ir_mail_server", True, "UPDATE ir_mail_server SET active = false", "SELECT count(*) FROM ir_mail_server WHERE active"),
+    ("fetchmail_server", False, "UPDATE fetchmail_server SET active = false", "SELECT count(*) FROM fetchmail_server WHERE active"),
+    ("payment_provider", False, "UPDATE payment_provider SET state = 'disabled' WHERE state <> 'disabled'",
+     "SELECT count(*) FROM payment_provider WHERE state <> 'disabled'"),
+    ("payment_acquirer", False, "UPDATE payment_acquirer SET state = 'disabled' WHERE state <> 'disabled'",
+     "SELECT count(*) FROM payment_acquirer WHERE state <> 'disabled'"),
+    ("ir_config_parameter", True, "UPDATE ir_config_parameter SET value = gen_random_uuid()::text WHERE key = 'database.uuid'", None),
 ]
+
+
+def neutralize_db(s, db):
+    for table, required, stmt, left in NEUTRALIZE:
+        if psql(s, "SELECT to_regclass('public.%s') IS NOT NULL" % table, db=db) != "t":
+            if required:
+                fail("kunne ikke nøytralisere kopien: tabellen %s mangler" % table)
+            continue
+        psql(s, stmt, db=db)        # feil stopper restore (fail() avslutter, og kopien fjernes)
+        if left and psql(s, left, db=db) != "0":
+            fail("kunne ikke nøytralisere kopien: %s er fortsatt aktiv" % table)
 
 
 def say(msg):
@@ -307,11 +323,7 @@ def cmd_restore(s, args):
 
             if neutralize:
                 say("slår av e-post og planlagte handlinger (testkopi)")
-                for stmt in NEUTRALIZE:
-                    p = subprocess.run(["psql", "-X", "-q", "-At", "-d", tmpdb, "-c", stmt], env=s["env"],
-                                       capture_output=True, text=True)
-                    if p.returncode != 0 and "does not exist" not in p.stderr:   # manglende tabell (modul ikke installert) er greit
-                        fail(f"kunne ikke nøytralisere kopien: {p.stderr.strip()[:200]}")
+                neutralize_db(s, tmpdb)
 
             say("bytter inn den nye databasen")
             had_old = db_exists(s, name)
