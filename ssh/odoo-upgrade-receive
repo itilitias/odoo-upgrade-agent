@@ -262,11 +262,129 @@ def cmd_check(s, args):
     name = args[0] if args else ""
     check_name(s, name)
     os.makedirs(s["data_dir"], exist_ok=True)
+    lock = lock_name(s, name)          # en avbrutt gjenoppretting ryddes før panelet får vite om databasen finnes
+    if lock is not None:
+        try:
+            msg = recover_one(s, name)
+        finally:
+            lock.close()
+        if msg:
+            say(msg)
     free = shutil.disk_usage(s["data_dir"]).free
     # Navn utenfor allowed_dbs får samme svar som et ledig navn: panelet kan ikke bruke check til å kartlegge databaser
     exists = db_exists(s, name) if (name_allowed(s, name) or not s["allowed_dbs"]) else False
     print(json.dumps({"exists": exists, "free_gb": round(free / 1e9, 1),
                       "allow_overwrite": s["allow_overwrite"] and name_allowed(s, name)}), flush=True)
+
+
+def name_key(name):
+    return hashlib.sha256(name.encode()).hexdigest()[:16]
+
+
+def journal_path(s, name):
+    return os.path.join(s["data_dir"], ".upgrade-receive-journal-" + name_key(name) + ".json")
+
+
+def journal_write(s, name, data):
+    """Skriv journalen atomisk og varig (fsync) FØR trinnet den beskriver. Overlever strømbrudd og kill -9."""
+    path = journal_path(s, name)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    fd = os.open(os.path.dirname(path), os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def journal_read(s, name):
+    try:
+        with open(journal_path(s, name)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def journal_clear(s, name):
+    try:
+        os.unlink(journal_path(s, name))
+    except OSError:
+        pass
+
+
+def lock_name(s, name):
+    """Én gjenoppretting (eller gjenoppretting etter avbrudd) om gangen per databasenavn. None hvis låst av en annen."""
+    os.makedirs(s["data_dir"], exist_ok=True)
+    lock = open(os.path.join(s["data_dir"], ".upgrade-receive-" + name_key(name) + ".lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        return None
+    return lock
+
+
+def recover_one(s, name):
+    """Rydd opp etter en gjenoppretting som ble avbrutt (kill, strømbrudd, omstart). Går ut fra hva som faktisk finnes, ikke bare
+    hva journalen sier. Er bytte av database fullført, fullføres filestore (så database og filestore hører sammen); ellers
+    gjenopprettes originalen og den halvferdige kopien fjernes. Krever at kalleren holder låsen. Returnerer en tekst, eller None."""
+    j = journal_read(s, name)
+    if not j:
+        return None
+    tmpdb, old_db, tmp_fs, target, old_fs, had_old = (j[k] for k in ("tmpdb", "old_db", "tmp_fs", "target", "old_fs", "had_old"))
+    name_ex, old_ex, tmp_ex = db_exists(s, name), db_exists(s, old_db), db_exists(s, tmpdb)
+    db_swapped = name_ex and not tmp_ex and (old_ex if had_old else True)
+    if db_swapped:
+        if os.path.isdir(tmp_fs):
+            if os.path.exists(target) and not os.path.exists(old_fs):
+                os.rename(target, old_fs)
+            if not os.path.exists(target):
+                os.rename(tmp_fs, target)
+        what = "fullførte byttet (den nye kopien er på plass)"
+    else:
+        if had_old and old_ex and not name_ex:
+            psql(s, f'ALTER DATABASE "{old_db}" RENAME TO "{name}"')
+        if tmp_ex:      # --force: en gjenværende psql-økt fra den drepte prosessen kan fortsatt holde databasen åpen
+            r = subprocess.run(["dropdb", "--force", "--if-exists", tmpdb], env=s["env"], capture_output=True, text=True)
+            if r.returncode != 0:
+                fail(f"kunne ikke fjerne den halvferdige kopien «{tmpdb}»: {r.stderr.strip()[:200]}")
+        shutil.rmtree(tmp_fs, ignore_errors=True)
+        what = "rullet tilbake til originalen"
+    journal_clear(s, name)
+    return f"en avbrutt gjenoppretting av «{name}» ble funnet og {what}"
+
+
+def cmd_recover(s, args):
+    names = []
+    if args:
+        check_name(s, args[0])
+        names = [args[0]]
+    else:   # alle journaler i datamappen (kan ikke gå fra hash til navn, så journalen oppgir navnet selv)
+        for f in sorted(os.listdir(s["data_dir"])) if os.path.isdir(s["data_dir"]) else []:
+            if f.startswith(".upgrade-receive-journal-") and f.endswith(".json"):
+                try:
+                    with open(os.path.join(s["data_dir"], f)) as fh:
+                        names.append(json.load(fh)["name"])
+                except (OSError, ValueError, KeyError):
+                    pass
+    done = 0
+    for n in names:
+        lock = lock_name(s, n)
+        if lock is None:
+            say(f"«{n}»: en gjenoppretting pågår")
+            continue
+        try:
+            msg = recover_one(s, n)
+        finally:
+            lock.close()
+        if msg:
+            say(msg)
+            done += 1
+    print(f"OK {done}", flush=True)
 
 
 def cmd_restore(s, args):
@@ -289,11 +407,12 @@ def cmd_restore(s, args):
 
     os.makedirs(s["data_dir"], exist_ok=True)
     # Én gjenoppretting om gangen per databasenavn
-    lock = open(os.path.join(s["data_dir"], ".upgrade-receive-" + hashlib.sha256(name.encode()).hexdigest()[:16] + ".lock"), "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    lock = lock_name(s, name)
+    if lock is None:
         fail(f"en annen gjenoppretting av «{name}» pågår")
+    msg = recover_one(s, name)       # en tidligere avbrutt gjenoppretting ryddes før noe nytt starter
+    if msg:
+        say(msg)
     work = tempfile.mkdtemp(prefix=".upgrade-receive-", dir=s["data_dir"])
     try:
         say("tar imot backup")
@@ -332,6 +451,11 @@ def cmd_restore(s, args):
         target = os.path.join(fs_root, name)
         old_fs = os.path.join(fs_root, old_db)
         swapped = False
+        dirty = False
+        journal = {"name": name, "tmpdb": tmpdb, "old_db": old_db, "tmp_fs": tmp_fs, "target": target, "old_fs": old_fs,
+                   "had_old": False, "step": "prepared", "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+                   "hint": f"Manuelt: finnes ikke «{name}», kjør  ALTER DATABASE \"{old_db}\" RENAME TO \"{name}\"  (originalen er «{old_db}»)"}
+        journal_write(s, name, journal)       # før noe opprettes, så en kill ikke etterlater en ukjent halvferdig kopi
         try:
             say("lager database")
             r = subprocess.run(["createdb", "-T", "template0", "-E", "UTF8", tmpdb], env=s["env"], capture_output=True, text=True)
@@ -360,30 +484,46 @@ def cmd_restore(s, args):
 
             say("bytter inn den nye databasen")
             had_old = db_exists(s, name)
+            journal.update(had_old=had_old, step="swapping")
+            journal_write(s, name, journal)
             for d in (name, tmpdb):
                 psql(s, f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{d}' AND pid <> pg_backend_pid()")
-            if had_old:
-                psql(s, f'ALTER DATABASE "{name}" RENAME TO "{old_db}"')
+            db_aside = db_in = fs_aside = fs_in = False
             try:
+                if had_old:
+                    psql(s, f'ALTER DATABASE "{name}" RENAME TO "{old_db}"')
+                    db_aside = True
                 psql(s, f'ALTER DATABASE "{tmpdb}" RENAME TO "{name}"')
+                db_in = True
                 if os.path.exists(target):
                     os.rename(target, old_fs)
+                    fs_aside = True
                 os.rename(tmp_fs, target)
+                fs_in = True
+                # Etterkontroll før noe meldes som vellykket: databasen svarer, og filestore ligger der den skal
+                if psql(s, "SELECT count(*) FROM information_schema.tables WHERE table_name = 'ir_module_module'", db=name) != "1" \
+                        or not os.path.isdir(target):
+                    raise RuntimeError("etterkontrollen av den nye databasen og filestore feilet")
                 swapped = True
             except BaseException:
-                # Tilbake til original: databasen og filestore flyttes tilbake i omvendt rekkefølge
-                if not os.path.exists(target) and os.path.exists(old_fs):
-                    os.rename(old_fs, target)
-                if had_old:
-                    psql(s, f'ALTER DATABASE "{name}" RENAME TO "{tmpdb}"', check=False)
-                    psql(s, f'ALTER DATABASE "{old_db}" RENAME TO "{name}"', check=False)
+                # Tilbake til original, i omvendt rekkefølge. Lykkes ikke tilbakerullingen, blir journalen liggende til recover.
+                for ok, fn in ((fs_in, lambda: os.rename(target, tmp_fs)), (fs_aside, lambda: os.rename(old_fs, target)),
+                               (db_in, lambda: psql(s, f'ALTER DATABASE "{name}" RENAME TO "{tmpdb}"')),
+                               (db_aside, lambda: psql(s, f'ALTER DATABASE "{old_db}" RENAME TO "{name}"'))):
+                    if ok:
+                        try:
+                            fn()
+                        except BaseException:
+                            dirty = True
                 raise
             if had_old:
                 say(f"den forrige databasen er beholdt som «{old_db}»")
         finally:
-            if created and not swapped:
+            if created and not swapped and not dirty:
                 subprocess.run(["dropdb", "--if-exists", tmpdb], env=s["env"], capture_output=True, text=True)
                 shutil.rmtree(tmp_fs, ignore_errors=True)
+            if swapped or not dirty:
+                journal_clear(s, name)
 
         if s["after_restore"]:
             say("kjører after_restore")
@@ -402,7 +542,7 @@ def main():
     parts = shlex.split(original)
     if not parts:
         fail("ingen kommando")
-    commands = {"hello": cmd_hello, "check": cmd_check, "restore": cmd_restore, "addons": cmd_addons}
+    commands = {"hello": cmd_hello, "check": cmd_check, "restore": cmd_restore, "addons": cmd_addons, "recover": cmd_recover}
     if parts[0] not in commands:
         fail(f"ukjent kommando: {parts[0]}")
     commands[parts[0]](load_settings(), parts[1:])

@@ -159,7 +159,70 @@ def neutralize(db):
         sql(db, stmt)
         if left and sql(db, left) != "0":
             raise RuntimeError("neutralize: %s still active after neutralizing; nothing was replaced" % table)
+jdir = os.path.join(data_dir, "upgrade_panel_agent")
+os.makedirs(jdir, exist_ok=True)
+jpath = os.path.join(jdir, "journal-" + dbname + ".json")
+def jwrite(j):
+    # Atomisk og varig skriving FØR trinnet journalen beskriver: overlever kill -9 og strømbrudd.
+    with open(jpath + ".tmp", "w") as f:
+        json.dump(j, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(jpath + ".tmp", jpath)
+def jclear():
+    try:
+        os.unlink(jpath)
+    except OSError:
+        pass
+def db_exists(name):
+    return sql("postgres", "SELECT 1 FROM pg_database WHERE datname = %s" % lit(name)) == "1"
+def recover():
+    # Rydd etter en avbrutt gjenoppretting. Går ut fra hva som faktisk finnes: er databasebyttet fullført, fullføres filestore;
+    # ellers gjenopprettes originalen og den halvferdige kopien fjernes. Er databasen vekk helt (avbrutt akkurat mellom de to
+    # navnebyttene), kan ikke agenten i Odoo svare: kjør da skriptet med «recover» eller det manuelle navnebyttet fra journalen.
+    try:
+        with open(jpath) as f:
+            j = json.load(f)
+    except (OSError, ValueError):
+        return None
+    n_ex, o_ex, t_ex = db_exists(dbname), db_exists(j["old_db"]), db_exists(j["tmpdb"])
+    if n_ex and not t_ex and (o_ex or not j["had_old"]):
+        if os.path.isdir(j["tmp_fs"]):
+            if os.path.exists(j["target"]) and not os.path.exists(j["old_fs"]):
+                os.rename(j["target"], j["old_fs"])
+            if not os.path.exists(j["target"]):
+                os.rename(j["tmp_fs"], j["target"])
+        if o_ex:
+            sql("postgres", "ALTER DATABASE %s ALLOW_CONNECTIONS true" % q(j["old_db"]), check=False)
+        what = "completed"
+    else:
+        if j["had_old"] and o_ex and not n_ex:
+            sql("postgres", "ALTER DATABASE %s RENAME TO %s" % (q(j["old_db"]), q(dbname)))
+        sql("postgres", "ALTER DATABASE %s ALLOW_CONNECTIONS true" % q(dbname), check=False)
+        if t_ex:
+            sql("postgres", "DROP DATABASE IF EXISTS %s WITH (FORCE)" % q(j["tmpdb"]))
+        shutil.rmtree(j["tmp_fs"], ignore_errors=True)
+        what = "rolled back"
+    jclear()
+    return what
+import fcntl
+jlock = open(jpath + ".lock", "w")
 try:
+    fcntl.flock(jlock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    write(state="failed", error="another restore of this database is running", swapped=False)
+    sys.exit(0)
+if len(sys.argv) > 5 and sys.argv[5] == "recover":
+    r = recover()
+    write(state="done", recovered=r)
+    sys.exit(0)
+created = False
+dirty = False
+try:
+    rec = recover()      # en tidligere avbrutt gjenoppretting ryddes før noe nytt starter
+    jwrite({"name": dbname, "tmpdb": new, "old_db": bak, "tmp_fs": os.path.join(fs, new), "target": os.path.join(fs, dbname),
+            "old_fs": os.path.join(fs, bak), "had_old": False, "step": "prepared",
+            "hint": 'If %s is missing, run: ALTER DATABASE "%s" RENAME TO "%s"' % (dbname, bak, dbname)})
     write(state="running", step="unpack")
     path = os.path.join(work, "incoming.zip")
     target_fs = os.path.join(fs, new)
@@ -198,31 +261,54 @@ try:
         stmts.append("INSERT INTO ir_config_parameter (key, value) VALUES (%s, %s)" % (lit(key), lit(value)))
     sql(new, *stmts)
     write(state="running", step="swap")
-    sql("postgres",
-        "ALTER DATABASE %s ALLOW_CONNECTIONS false" % q(dbname),
-        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN (%s, %s) AND pid <> pg_backend_pid()" % (lit(dbname), lit(new)),
-        "ALTER DATABASE %s RENAME TO %s" % (q(dbname), q(bak)))
+    jwrite({"name": dbname, "tmpdb": new, "old_db": bak, "tmp_fs": os.path.join(fs, new), "target": os.path.join(fs, dbname),
+            "old_fs": os.path.join(fs, bak), "had_old": True, "step": "swapping",
+            "hint": 'If %s is missing, run: ALTER DATABASE "%s" RENAME TO "%s"' % (dbname, bak, dbname)})
+    sql("postgres", "ALTER DATABASE %s ALLOW_CONNECTIONS false" % q(dbname))
+    sql("postgres", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN (%s, %s) AND pid <> pg_backend_pid()" % (lit(dbname), lit(new)))
+    db_aside = db_in = fs_aside = fs_in = False
     try:
+        sql("postgres", "ALTER DATABASE %s RENAME TO %s" % (q(dbname), q(bak)))
+        db_aside = True
         sql("postgres", "ALTER DATABASE %s RENAME TO %s" % (q(new), q(dbname)))
-    except Exception:
-        sql("postgres", "ALTER DATABASE %s RENAME TO %s" % (q(bak), q(dbname)),
-            "ALTER DATABASE %s ALLOW_CONNECTIONS true" % q(dbname), check=False)
+        db_in = True
+        if os.path.isdir(os.path.join(fs, dbname)):
+            os.rename(os.path.join(fs, dbname), os.path.join(fs, bak))
+            fs_aside = True
+        os.rename(target_fs, os.path.join(fs, dbname))
+        fs_in = True
+        # Etterkontroll før noe meldes som vellykket
+        if sql(dbname, "SELECT count(*) FROM information_schema.tables WHERE table_name = 'ir_module_module'") != "1" \
+                or not os.path.isdir(os.path.join(fs, dbname)):
+            raise RuntimeError("post-check of the new database and filestore failed")
+        swapped = True
+    except BaseException:
+        # Tilbake til originalen i omvendt rekkefølge. Lykkes ikke det, blir journalen liggende til recover.
+        for ok, fn in ((fs_in, lambda: os.rename(os.path.join(fs, dbname), target_fs)),
+                       (fs_aside, lambda: os.rename(os.path.join(fs, bak), os.path.join(fs, dbname))),
+                       (db_in, lambda: sql("postgres", "ALTER DATABASE %s RENAME TO %s" % (q(dbname), q(new)))),
+                       (db_aside, lambda: sql("postgres", "ALTER DATABASE %s RENAME TO %s" % (q(bak), q(dbname))))):
+            if ok:
+                try:
+                    fn()
+                except BaseException:
+                    dirty = True
+        sql("postgres", "ALTER DATABASE %s ALLOW_CONNECTIONS true" % q(dbname), check=False)
         raise
-    swapped = True
     sql("postgres", "ALTER DATABASE %s ALLOW_CONNECTIONS true" % q(bak), check=False)
-    if os.path.isdir(os.path.join(fs, dbname)):
-        os.rename(os.path.join(fs, dbname), os.path.join(fs, bak))
-    os.rename(target_fs, os.path.join(fs, dbname))
     # Be Odoo-prosessene laste databasen på nytt
     sql(dbname, "SELECT nextval(c.oid::regclass) FROM pg_class c WHERE c.relkind = 'S' AND c.relname LIKE 'base\\_%signaling%'", check=False)
     sql(dbname, "INSERT INTO orm_signaling_registry DEFAULT VALUES", check=False)  # Odoo 20
+    jclear()
     write(state="done", backup=bak)
-except Exception as exc:
-    if not swapped:
+except BaseException as exc:
+    if not swapped and not dirty:
         if created:
             sql("postgres", "DROP DATABASE IF EXISTS %s" % q(new), check=False)
         sql("postgres", "ALTER DATABASE %s ALLOW_CONNECTIONS true" % q(dbname), check=False)
         shutil.rmtree(os.path.join(fs, new), ignore_errors=True)
+    if swapped or not dirty:
+        jclear()
     write(state="failed", error=str(exc)[-600:], swapped=swapped)
 finally:
     for n in ("incoming.zip", "dump.sql"):
